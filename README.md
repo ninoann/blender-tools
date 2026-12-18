@@ -32,6 +32,15 @@ A Blender addon with a collection of helpful modeling tools.
 ### Smart Delete
 - Context-aware delete mapped to Backspace in edit mode: deletes vertices in vertex mode, dissolves edges in edge mode, deletes faces in face mode
 
+### View Pie Menu
+Press Z in the 3D viewport. This replaces Blender's built-in shading pie.
+
+| | Left | Middle | Right |
+|---|---|---|---|
+| **Top** | Material preview | Toggle overlays | Rendered |
+| **Middle** | Wireframe | | Solid |
+| **Bottom** | Toggle wireframe overlay | Toggle X-ray | Toggle face orientation |
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -40,7 +49,10 @@ A Blender addon with a collection of helpful modeling tools.
 | Cmd+2 | Increase subd level |
 | Cmd+3 | Cycle subd edit-mode preview |
 | Cmd+Shift+D | Subdivide selection (smooth) |
+| Z | View pie menu |
 | Backspace | Smart delete (edit mode) |
+
+In Object and Edit Mode, Cmd+1/2/3 override Blender's defaults. Those defaults are still available on Ctrl+1/2/3. Sculpt Mode keeps Blender's own Cmd+1/2/3.
 
 ## Installation
 
