@@ -31,6 +31,7 @@ OperatorReturnItems = Literal[
 GROUP_NAME = "Paint Buffer"
 GROUP_TAG = "nino_paint_buffer"
 VIEW_IMAGE_NAME = "Paint Buffer View"
+IDS_IMAGE_NAME = "Paint Buffer Objects"
 MAX_CAPTURE_SIZE = 8192
 
 BACKGROUND_FILE = "background.png"
@@ -272,17 +273,102 @@ def _render_wireframe(context, view_image):
     return pixels
 
 
+MAX_OBJECTS = 2**16 - 1
+
+
+def _ids_image(ids):
+    """Store per-pixel object indices in an image, so they survive until the paint is applied."""
+    height, width = ids.shape
+    image = bpy.data.images.new(IDS_IMAGE_NAME, width, height, alpha=True, is_data=True)
+    pixels = np.ones((height, width, 4), dtype=np.float32)
+    pixels[..., 0] = (ids & 255) / 255.0
+    pixels[..., 1] = (ids >> 8) / 255.0
+    image.pixels.foreach_set(pixels.ravel())
+    return image
+
+
+def _object_ids(image):
+    """The 1-based object index per pixel stored by `_ids_image`, 0 for none."""
+    values = np.rint(_pixels(image)[..., :2] * 255.0).astype(np.int32)
+    return values[..., 0] + (values[..., 1] << 8)
+
+
+def _grab_object_ids(context, objects):
+    """Capture which of the objects is in front at each pixel of the view, as 1-based indices.
+
+    Projection only checks whether an object hides itself, so this is what keeps paint
+    from going through to the objects behind. Each capture shows one bit of the indices in
+    black and white, because colour management can shift any other colours.
+    """
+    shading = context.space_data.shading
+    view_objects = list(context.view_layer.objects)
+    colors = [tuple(obj.color) for obj in view_objects]
+    selected = list(context.selected_objects)
+    index_of = {obj: index for index, obj in enumerate(objects, 1)}
+    with _preserved(
+        shading,
+        "type",
+        "light",
+        "color_type",
+        "show_xray",
+        "show_shadows",
+        "show_cavity",
+        "show_object_outline",
+        "use_dof",
+    ):
+        shading.type = "SOLID"
+        shading.light = "FLAT"
+        shading.color_type = "OBJECT"
+        shading.show_xray = False
+        shading.show_shadows = False
+        shading.show_cavity = False
+        shading.show_object_outline = False
+        shading.use_dof = False
+        planes = []
+        opaque = np.bool_(True)
+        try:
+            for obj in selected:
+                obj.select_set(False)
+            for bit in range(len(objects).bit_length()):
+                for obj in view_objects:
+                    on = float(index_of.get(obj, 0) >> bit & 1)
+                    obj.color = (on, on, on, 1.0)
+                image = _grab_view()
+                pixels = _pixels(image)
+                bpy.data.images.remove(image)
+                planes.append(pixels[..., 0].copy())
+                opaque = pixels[..., 3] >= 0.99
+        finally:
+            for obj, color in zip(view_objects, colors, strict=True):
+                obj.color = color
+            for obj in selected:
+                obj.select_set(True)
+
+    white = max(float(plane.max()) for plane in planes)
+    ids = np.zeros(planes[0].shape, dtype=np.int32)
+    # Antialiased edge pixels are neither black nor white, so they belong to nobody
+    valid = opaque
+    for bit, plane in enumerate(planes):
+        on = plane >= 0.9 * white
+        valid &= on | (plane <= 0.05 * white)
+        ids |= on.astype(np.int32) << bit
+    ids[~valid] = 0
+    return ids
+
+
 def _capture_size(region, scale):
     longest = max(region.width, region.height) * scale
     scale *= min(1.0, MAX_CAPTURE_SIZE / longest)
     return int(region.width * scale), int(region.height * scale)
 
 
-def _capture_layers(context, tree, paint_socket, alpha_socket, background_socket):
+def _capture_layers(
+    context, tree, paint_socket, alpha_socket, background_socket, objects
+):
     """Capture the reference layers from the current view.
 
-    Returns (view image, current texture pixels, background image or None, wireframe pixels).
-    Must run with a 3D viewport context.
+    Returns (view image, current texture pixels, background image or None, wireframe pixels,
+    object index per pixel). Must run with a 3D viewport context.
     """
     scene = context.scene
     space = context.space_data
@@ -342,8 +428,10 @@ def _capture_layers(context, tree, paint_socket, alpha_socket, background_socket
                 )
             current[..., 3] *= alpha
 
+        ids = _grab_object_ids(context, objects)
+
     wireframe = _render_wireframe(context, view_image)
-    return view_image, current, background_image, wireframe
+    return view_image, current, background_image, wireframe, ids
 
 
 def _buffer_folder(settings):
@@ -385,7 +473,7 @@ class NINO_OT_add_paint_buffer_node(bpy.types.Operator):
 
 
 class NINO_OT_paint_buffer_send(bpy.types.Operator):
-    """Send the current view of the active Paint Buffer node to Affinity for painting"""
+    """Send the current view of the active Paint Buffer node to Affinity for painting. The paint will go onto the active object and the selected objects that use the same image"""
 
     bl_idname = "nino.paint_buffer_send"
     bl_label = "Send to Affinity"
@@ -430,17 +518,25 @@ class NINO_OT_paint_buffer_send(bpy.types.Operator):
         target = texture_node.image
         alpha_socket = texture_node.outputs["Alpha"] if target.channels == 4 else None
         background_socket = _source_socket(node.inputs["Background"])
+        objects = [obj] + [
+            other
+            for other in context.selected_objects
+            if other != obj and other.type == "MESH" and _uses_image(other, target)
+        ]
+        if len(objects) > MAX_OBJECTS:
+            raise PaintBufferError(f"Select at most {MAX_OBJECTS} objects")
 
         folder = _buffer_folder(settings)
         os.makedirs(folder, exist_ok=True)
 
         with context.temp_override(**_find_view3d(context)):
-            view_image, current, background_image, wireframe = _capture_layers(
+            view_image, current, background_image, wireframe, ids = _capture_layers(
                 bpy.context,
                 obj.active_material.node_tree,
                 paint_socket,
                 alpha_socket,
                 background_socket,
+                objects,
             )
 
         layers = []
@@ -454,13 +550,16 @@ class NINO_OT_paint_buffer_send(bpy.types.Operator):
         layers.append(("Wireframe", WIREFRAME_FILE, True))
 
         # The view image carries the projection; applying loads the paint into it
-        previous = settings.paint_buffer_view
-        if previous is not None:
-            bpy.data.images.remove(previous)
+        for previous in (settings.paint_buffer_view, settings.paint_buffer_ids):
+            if previous is not None:
+                bpy.data.images.remove(previous)
         view_image.name = VIEW_IMAGE_NAME
         settings.paint_buffer_view = view_image
+        settings.paint_buffer_ids = _ids_image(ids)
         settings.paint_buffer_target = target
-        settings.paint_buffer_object = obj
+        settings.paint_buffer_objects.clear()
+        for item in objects:
+            settings.paint_buffer_objects.add().object = item
 
         width, height = view_image.size
         result = affinity.send_layers(folder, width, height, layers)
@@ -468,7 +567,7 @@ class NINO_OT_paint_buffer_send(bpy.types.Operator):
 
 
 class NINO_OT_paint_buffer_apply(bpy.types.Operator):
-    """Project what was painted in Affinity's Paint group onto the image"""
+    """Project what was painted in Affinity's Paint group onto the image, on the objects the view was sent for"""
 
     bl_idname = "nino.paint_buffer_apply"
     bl_label = "Apply from Affinity"
@@ -479,28 +578,23 @@ class NINO_OT_paint_buffer_apply(bpy.types.Operator):
         settings = context.scene.nino_tools_settings
         return (
             settings.paint_buffer_view is not None
+            and settings.paint_buffer_ids is not None
             and settings.paint_buffer_target is not None
-            and settings.paint_buffer_object is not None
         )
 
     def execute(self, context: Context) -> set[OperatorReturnItems]:
         try:
-            self._apply(context)
+            message = self._apply(context)
         except (PaintBufferError, affinity.AffinityError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        settings = context.scene.nino_tools_settings
-        self.report(
-            {"INFO"}, f"Projected paint onto {settings.paint_buffer_target.name}"
-        )
+        self.report({"INFO"}, message)
         return {"FINISHED"}
 
     def _apply(self, context):
         settings = context.scene.nino_tools_settings
         view_image = settings.paint_buffer_view
-        obj = settings.paint_buffer_object
-        if obj.name not in context.view_layer.objects:
-            raise PaintBufferError(f"{obj.name} is not in the current view layer")
+        target = settings.paint_buffer_target
 
         path = affinity.export_paint(_buffer_folder(settings))
         if path is None:
@@ -515,33 +609,121 @@ class NINO_OT_paint_buffer_apply(bpy.types.Operator):
                 "The Affinity document's size changed; send the view again"
             )
 
-        with context.temp_override(**_find_view3d(context)):
-            self._project(bpy.context, obj, view_image, settings.paint_buffer_target)
+        # Each object gets the part of the paint where it is the one in front
+        paint = _pixels(view_image)
+        ids = _object_ids(settings.paint_buffer_ids)
+        painted = set(np.unique(ids[paint[..., 3] > 0]).tolist())
+        view_objects = context.view_layer.objects
+        parts = [
+            (item.object, ids == index)
+            for index, item in enumerate(settings.paint_buffer_objects, 1)
+            if index in painted
+            and item.object is not None
+            and item.object.name in view_objects
+        ]
+        if not parts:
+            raise PaintBufferError("None of the paint is on the objects that were sent")
 
-    @staticmethod
-    def _project(context, obj, view_image, target):
-        view_layer = context.view_layer
-        active = view_layer.objects.active
-        if active is not None and active != obj and active.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
-        view_layer.objects.active = obj
-        mode = obj.mode
-        image_paint = context.scene.tool_settings.image_paint
-        with _preserved(image_paint, "mode"):
-            canvas = image_paint.canvas
-            try:
+        filled = _fill_empty_tiles(context, target, [obj for obj, _ in parts])
+        with context.temp_override(**_find_view3d(context)):
+            project_paint(bpy.context, parts, view_image, paint, target)
+
+        message = f"Projected paint onto {target.name}"
+        if len(parts) > 1:
+            message += f" on {len(parts)} objects"
+        if filled:
+            message += f", filling empty tiles {', '.join(map(str, filled))}"
+        return message
+
+
+# Projection
+
+
+def _uses_image(obj, image):
+    return any(
+        node.type == "TEX_IMAGE" and node.image == image
+        for slot in obj.material_slots
+        if slot.material is not None and slot.material.node_tree is not None
+        for node in slot.material.node_tree.nodes
+    )
+
+
+def _uv_tiles(obj):
+    """Numbers of the UDIM tiles the object's active UV map touches."""
+    layer = obj.data.uv_layers.active
+    if layer is None or len(layer.uv) == 0:
+        return set()
+    uv = np.empty(len(layer.uv) * 2, dtype=np.float32)
+    layer.uv.foreach_get("vector", uv)
+    column, row = np.floor(uv.reshape(-1, 2)).astype(int).T
+    valid = (column >= 0) & (column < 10) & (row >= 0)
+    return set((1001 + column[valid] + 10 * row[valid]).tolist())
+
+
+def _fill_empty_tiles(context, image, objects):
+    """Give the tiles the objects use a transparent pixel buffer if they have none.
+
+    Blender skips tiles without pixels when painting. Returns the numbers of the filled tiles.
+    """
+    if image.source != "TILED":
+        return []
+    used = set().union(*(_uv_tiles(obj) for obj in objects))
+    empty = [t for t in image.tiles if t.number in used and t.size[0] == 0]
+    if not empty:
+        return []
+    width, height = next((t.size for t in image.tiles if t.size[0] > 0), (1024, 1024))
+    is_float = image.is_float
+    active = image.tiles.active
+    numbers = [tile.number for tile in empty]
+    with context.temp_override(edit_image=image):
+        for number in numbers:
+            image.tiles.active = image.tiles.get(number)
+            bpy.ops.image.tile_fill(
+                color=(0.0, 0.0, 0.0, 0.0),
+                generated_type="BLANK",
+                width=width,
+                height=height,
+                float=is_float,
+                alpha=True,
+            )
+    if active is not None:
+        image.tiles.active = image.tiles.get(active.number)
+    return numbers
+
+
+def project_paint(context, parts, view_image, paint, target):
+    """Project the paint onto the target image, through each object in turn.
+
+    `parts` pairs each object with the mask of the paint pixels meant for it. Blender only
+    projects onto the active object. Must run with a 3D viewport context.
+    """
+    view_layer = context.view_layer
+    active = view_layer.objects.active
+    mode = active.mode if active is not None else "OBJECT"
+    if mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    image_paint = context.scene.tool_settings.image_paint
+    with _preserved(image_paint, "mode"):
+        canvas = image_paint.canvas
+        try:
+            image_paint.mode = "IMAGE"
+            image_paint.canvas = target
+            for obj, mask in parts:
+                view_image.pixels.foreach_set((paint * mask[..., None]).ravel())
+                view_image.update()
+                view_layer.objects.active = obj
                 # Projecting outside texture paint mode crashes Blender
-                if mode != "TEXTURE_PAINT":
-                    bpy.ops.object.mode_set(mode="TEXTURE_PAINT")
-                image_paint.mode = "IMAGE"
-                image_paint.canvas = target
-                bpy.ops.paint.project_image(image=view_image.name)
-            finally:
-                image_paint.canvas = canvas
-                if obj.mode != mode:
+                bpy.ops.object.mode_set(mode="TEXTURE_PAINT")
+                try:
+                    bpy.ops.paint.project_image(image=view_image.name)
+                finally:
+                    bpy.ops.object.mode_set(mode="OBJECT")
+        finally:
+            image_paint.canvas = canvas
+            if active is not None:
+                view_layer.objects.active = active
+                if mode != "OBJECT":
                     bpy.ops.object.mode_set(mode=mode)
-                if active is not None:
-                    view_layer.objects.active = active
 
 
 def _draw_add_menu(self, context):

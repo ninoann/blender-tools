@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "ninos_tools"
-version = "1.11.0"
+version = "1.11.1"
 name = "Nino's Tools"
 tagline = "Collection of helpful modeling tools"
 maintainer = "Nino"

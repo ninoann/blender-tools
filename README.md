@@ -33,8 +33,8 @@ A Blender addon with a collection of helpful modeling tools.
 Paint a viewport projection in Affinity with reference layers, then project it back onto a texture. Works like Quick Edit, but Affinity gets the surrounding context as separate layers.
 
 1. In the shader editor, add a **Paint Buffer** node (Add menu, or the Nino's Tools sidebar tab). Connect the Image Texture you want to paint on to **Paint** (and its alpha to **Alpha**), and whatever should show behind it to **Background**. The node outputs Paint layered over Background.
-2. Select the node and click **Send to Affinity**. Affinity opens a document with these layers, top to bottom: Wireframe, an empty **Paint** group, the current texture, the background.
-3. Paint inside the Paint group, then click **Apply from Affinity**. Only the Paint group is projected onto the image.
+2. Select the node and the objects to paint on, and click **Send to Affinity**. The paint will go onto the active object and every selected object that uses the same image; without a selection, onto the active object only. Affinity opens a document with these layers, top to bottom: Wireframe, an empty **Paint** group, the current texture, the background.
+3. Paint inside the Paint group, then click **Apply from Affinity**. Only the Paint group is projected onto the image. Each object receives the paint where it was in front when the view was sent, so nothing goes through to objects behind. UDIM tiles are chosen by the objects' UVs; tiles that have no pixels yet are filled with transparency first.
 
 Setup: Affinity 3.3 or later, with the MCP server and its file system access enabled in Affinity's settings (restart Affinity afterwards). The buffer files must live on the Desktop, because that is the only place Affinity's scripts can reach.
 
