@@ -2,7 +2,7 @@
 
 import bpy
 from bpy.types import PropertyGroup
-from bpy.props import BoolProperty
+from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringProperty
 from bpy.app.handlers import persistent
 
 _previous_selection = set()
@@ -28,6 +28,29 @@ class NinoToolsSettings(PropertyGroup):
         description="Automatically create subdivision modifiers for objects that don't have one",
         default=True,
     )
+
+    paint_buffer_folder: StringProperty(
+        name="Buffer Folder",
+        description="Where the paint buffer files live. Affinity can only reach folders on the Desktop",
+        default="~/Desktop/Blender Paint Buffer",
+        subtype="DIR_PATH",
+    )
+
+    paint_buffer_scale: EnumProperty(
+        name="Resolution",
+        description="Size of the paint buffer relative to the viewport",
+        items=(
+            ("1", "1x", "Same resolution as the viewport"),
+            ("2", "2x", "Twice the viewport resolution"),
+            ("3", "3x", "Three times the viewport resolution"),
+        ),
+        default="2",
+    )
+
+    # What the last send captured, so applying knows where the paint goes
+    paint_buffer_view: PointerProperty(type=bpy.types.Image)
+    paint_buffer_target: PointerProperty(type=bpy.types.Image)
+    paint_buffer_object: PointerProperty(type=bpy.types.Object)
 
 
 def set_wire_recursive(obj, enabled):

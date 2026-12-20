@@ -131,6 +131,52 @@ class NINO_PT_texture_tools(bpy.types.Panel):
         col.operator("nino.stamp_texture_groups", text="Stamp Texture Groups")
 
 
+def _draw_paint_buffer(layout, context):
+    settings = context.scene.nino_tools_settings
+    col = layout.column(align=True)
+    col.operator("nino.paint_buffer_send", icon="EXPORT")
+    col.operator("nino.paint_buffer_apply", icon="IMPORT")
+    target = settings.paint_buffer_target
+    if target is not None and settings.paint_buffer_view is not None:
+        layout.label(text=f"Painting on {target.name}", icon="IMAGE_DATA")
+    layout.prop(settings, "paint_buffer_scale", expand=True)
+    layout.prop(settings, "paint_buffer_folder", text="")
+
+
+class NINO_PT_paint_buffer(bpy.types.Panel):
+    bl_label = "Paint Buffer"
+    bl_idname = "NINO_PT_paint_buffer"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Nino's Tools"
+    bl_parent_id = "NINO_PT_tools_panel"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.label(text="", icon="BRUSH_DATA")
+
+    def draw(self, context):
+        _draw_paint_buffer(self.layout, context)
+
+
+class NINO_PT_paint_buffer_node_editor(bpy.types.Panel):
+    """The same controls next to the shader graph, where the Paint Buffer node lives"""
+
+    bl_label = "Paint Buffer"
+    bl_idname = "NINO_PT_paint_buffer_node_editor"
+    bl_space_type = "NODE_EDITOR"
+    bl_region_type = "UI"
+    bl_category = "Nino's Tools"
+
+    @classmethod
+    def poll(cls, context):
+        return context.space_data.tree_type == "ShaderNodeTree"
+
+    def draw(self, context):
+        self.layout.operator("nino.add_paint_buffer_node", text="Add Paint Buffer Node")
+        _draw_paint_buffer(self.layout, context)
+
+
 classes = (
     NINO_PT_tools_panel,
     NINO_PT_wireframe,
@@ -138,4 +184,6 @@ classes = (
     NINO_PT_modifier_tools,
     NINO_PT_image_tools,
     NINO_PT_texture_tools,
+    NINO_PT_paint_buffer,
+    NINO_PT_paint_buffer_node_editor,
 )

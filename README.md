@@ -29,6 +29,17 @@ A Blender addon with a collection of helpful modeling tools.
 ### Texture Tools
 - Stamp `texture_group` custom properties on objects based on their collection membership
 
+### Paint Buffer
+Paint a viewport projection in Affinity with reference layers, then project it back onto a texture. Works like Quick Edit, but Affinity gets the surrounding context as separate layers.
+
+1. In the shader editor, add a **Paint Buffer** node (Add menu, or the Nino's Tools sidebar tab). Connect the Image Texture you want to paint on to **Paint** (and its alpha to **Alpha**), and whatever should show behind it to **Background**. The node outputs Paint layered over Background.
+2. Select the node and click **Send to Affinity**. Affinity opens a document with these layers, top to bottom: Wireframe, an empty **Paint** group, the current texture, the background.
+3. Paint inside the Paint group, then click **Apply from Affinity**. Only the Paint group is projected onto the image.
+
+Setup: Affinity 3.3 or later, with the MCP server and its file system access enabled in Affinity's settings (restart Affinity afterwards). The buffer files must live on the Desktop, because that is the only place Affinity's scripts can reach.
+
+Sending again rebuilds the document and empties the Paint group. Projection can only add paint, not erase.
+
 ### Smart Delete
 - Context-aware delete mapped to Backspace in edit mode: deletes vertices in vertex mode, dissolves edges in edge mode, deletes faces in face mode
 

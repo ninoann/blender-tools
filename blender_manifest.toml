@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "ninos_tools"
-version = "1.10.0"
+version = "1.11.0"
 name = "Nino's Tools"
 tagline = "Collection of helpful modeling tools"
 maintainer = "Nino"
@@ -16,4 +16,5 @@ license = [
 ]
 
 [permissions]
-files = "Addon preferences and configuration"
+files = "Addon preferences and configuration, paint buffer images"
+network = "Talks to Affinity on this computer for the paint buffer"
